@@ -21,4 +21,9 @@ assert.equal(line.endsWith('\n'), true);
 assert.equal(line.indexOf('\n'), line.length - 1);
 assert.deepEqual(JSON.parse(line), { title: '测试 "引号" 标题\n第二行' });
 
+const withId = encodePopupLine({ title: '会话标题', id: 'sess-123' });
+assert.deepEqual(JSON.parse(withId), { title: '会话标题', id: 'sess-123' });
+const noId = encodePopupLine({ title: '无会话' });
+assert.deepEqual(JSON.parse(noId), { title: '无会话' });
+
 console.log('notify logic ok');

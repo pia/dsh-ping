@@ -28,9 +28,18 @@ export function resolveTitle(ctx, session) {
   return title || '对话已完成';
 }
 
-/** One line of the popup host's stdin protocol. */
-export function encodePopupLine(title) {
-  return JSON.stringify({ title: String(title ?? '') }) + '\n';
+/**
+ * One line of the popup host's stdin protocol.
+ * Accepts a bare title or an object `{ title, id }` where `id` is the session id.
+ */
+export function encodePopupLine(input) {
+  const payload = typeof input === 'string'
+    ? { title: input }
+    : {
+        title: String(input?.title ?? ''),
+        ...(input?.id ? { id: String(input.id) } : {}),
+      };
+  return JSON.stringify(payload) + '\n';
 }
 
 /**
@@ -38,12 +47,17 @@ export function encodePopupLine(title) {
  * PowerShell process; every later notification is a line on its stdin. That
  * single process owns the whole stack, so it can slide the remaining windows
  * down when one of them is closed instead of leaving a gap.
+ *
+ * The host writes `{"action":"open","sessionId":"..."}` on stdout when the
+ * user clicks 查看; `onOpen` receives that session id.
  */
 export class PopupNotifier {
-  constructor({ sound = true } = {}) {
+  constructor({ sound = true, onOpen } = {}) {
     this.sound = sound;
+    this.onOpen = typeof onOpen === 'function' ? onOpen : null;
     this.child = null;
     this.disposed = false;
+    this._outBuffer = '';
   }
 
   ensureChild() {
@@ -63,8 +77,19 @@ export class PopupNotifier {
       // exits in ~150 ms without showing its window. A normal child stays
       // alive as long as the host keeps its stdin pipe open.
       detached: false,
-      stdio: ['pipe', 'ignore', 'ignore'],
+      stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
+    });
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      this._outBuffer += chunk;
+      let newline;
+      while ((newline = this._outBuffer.indexOf('\n')) !== -1) {
+        const line = this._outBuffer.slice(0, newline).trim();
+        this._outBuffer = this._outBuffer.slice(newline + 1);
+        if (line) this._handleOutput(line);
+      }
     });
 
     child.on('error', (error) => {
@@ -72,7 +97,10 @@ export class PopupNotifier {
       console.warn('[dsh-ping] 弹窗进程启动失败：', error);
     });
     child.on('exit', () => {
-      if (this.child === child) this.child = null;
+      if (this.child === child) {
+        this.child = null;
+        this._outBuffer = '';
+      }
     });
     child.stdin.on('error', () => { /* EPIPE when the popup host is already gone */ });
 
@@ -84,10 +112,26 @@ export class PopupNotifier {
     return child;
   }
 
-  notify(title) {
+  _handleOutput(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message?.action === 'open' && typeof message.sessionId === 'string' && message.sessionId) {
+      try {
+        this.onOpen?.(message.sessionId);
+      } catch (error) {
+        console.warn('[dsh-ping] 打开会话失败：', error);
+      }
+    }
+  }
+
+  notify(input) {
     if (this.disposed) return;
     try {
-      this.ensureChild().stdin.write(encodePopupLine(title), 'utf8');
+      this.ensureChild().stdin.write(encodePopupLine(input), 'utf8');
     } catch (error) {
       console.warn('[dsh-ping] 无法发送提醒：', error);
     }

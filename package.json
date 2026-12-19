@@ -1,17 +1,19 @@
 {
   "name": "dsh-ping",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "A desktop ping for DeepSeek Harness: a bottom-right toast with a soft ascending chime when a conversation finishes. Stacks multiple toasts and slides them down as you close them.",
+  "description": "A desktop ping for DeepSeek Harness: a bottom-right toast with a soft ascending chime when a conversation finishes. Stacks multiple toasts, slides them down as you close them, and jumps to the conversation when you click View.",
   "type": "module",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "notify.js",
+    "client.js",
     "popup.ps1",
     "assets/chime.wav",
     "cordis.patch.yml",
@@ -40,6 +42,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
   }
 }

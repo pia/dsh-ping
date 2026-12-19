@@ -1,15 +1,22 @@
 ﻿<#
   dsh-ping popup host — one native WPF process that owns every toast window.
-  Node writes one JSON line per notification to stdin; this process stacks the
-  windows at the bottom-right of the primary screen, reflows them with a short
-  slide animation when one closes, plays the soft chime, and exits once
-  stdin has ended and the last window is closed.
 
-    stdin line: {"title":"..."}
+  Node writes one JSON line per notification to stdin:
+      {"title":"...","id":"<session id>"}
+  This process stacks the windows at the bottom-right of the primary screen,
+  reflows them with a short slide animation when one closes, plays the soft
+  chime, and exits once stdin has ended and the last window is closed.
+
+  When the user clicks 查看 on a toast, the host writes one JSON line to stdout:
+      {"action":"open","sessionId":"<session id>"}
+  Node forwards that to the connected DeepSeek Harness page, which opens the
+  conversation. 查看 never closes the toast; only 关闭 does.
+
     env: DSH_PING_CHIME       path to the chime WAV
          DSH_PING_SOUND       "0" mutes the chime
 #>
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
@@ -64,6 +71,37 @@ $script:xaml = @'
         Title="dsh-ping" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" ShowActivated="False"
         Width="404" Height="170" WindowStartupLocation="Manual">
+  <Window.Resources>
+    <Style x:Key="PingButton" TargetType="Button">
+      <Setter Property="Width" Value="76"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="#FFFFFFFF"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.35"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
   <Border Margin="12" CornerRadius="12" Background="#FF1D2026" BorderBrush="#FF333945" BorderThickness="1">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.45" Direction="270" Color="#FF000000"/>
@@ -86,26 +124,11 @@ $script:xaml = @'
       </StackPanel>
       <TextBlock Grid.Row="1" x:Name="BodyText" Margin="0,8,0,0" VerticalAlignment="Top"
                  Foreground="#FFA8B0BC" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13"
-                 Text="本轮对话已完成，点击「关闭」收起提醒"/>
-      <Button Grid.Row="2" x:Name="CloseButton" HorizontalAlignment="Right" Width="76" Height="30"
-              Content="关闭" Cursor="Hand" Focusable="False" FontFamily="Microsoft YaHei UI, Segoe UI"
-              FontSize="13" Foreground="#FFFFFFFF">
-        <Button.Template>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Bd" CornerRadius="8" Background="#FF2F6FE0">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="#FF3F7FEF"/>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="#FF2559B8"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Button.Template>
-      </Button>
+                 Text="本轮对话已完成，点击「查看」打开对话，或点「关闭」收起提醒"/>
+      <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="ViewButton" Content="查看" Style="{StaticResource PingButton}" Background="#FF2F6FE0" Margin="0,0,8,0"/>
+        <Button x:Name="CloseButton" Content="关闭" Style="{StaticResource PingButton}" Background="#FF3B4150" Margin="0"/>
+      </StackPanel>
     </Grid>
   </Border>
 </Window>
@@ -175,8 +198,22 @@ $script:OnCloseClick = {
     }
 }
 
+# 查看: tell Node which conversation to open. The toast stays on screen.
+$script:OnViewClick = {
+    param($sender, $eventArgs)
+    $w = [System.Windows.Window]::GetWindow($sender)
+    if ($null -eq $w) { return }
+    $id = [string]$w.Tag.SessionId
+    if ([string]::IsNullOrWhiteSpace($id)) { return }
+    try {
+        $payload = @{ action = 'open'; sessionId = $id } | ConvertTo-Json -Compress
+        [Console]::Out.Write($payload + "`n")
+        [Console]::Out.Flush()
+    } catch { }
+}
+
 $script:ShowToast = {
-    param([string]$Title)
+    param([string]$Title, [string]$SessionId)
     if ([string]::IsNullOrWhiteSpace($Title)) { $Title = '对话已完成' }
 
     $doc = New-Object System.Xml.XmlDocument
@@ -186,12 +223,15 @@ $script:ShowToast = {
 
     $w.Title = $Title
     $w.FindName('TitleText').Text = $Title
-    $w.Tag = @{ AllowClose = $false }
+    $w.Tag = @{ AllowClose = $false; SessionId = $SessionId }
     $w.Left = $script:left
     $w.Top = [double](& $script:TopFor 0)
     $w.Opacity = 0
     $w.Add_Closing($script:OnClosing)
     $w.Add_Closed($script:OnClosed)
+    $viewButton = $w.FindName('ViewButton')
+    if ([string]::IsNullOrWhiteSpace($SessionId)) { $viewButton.IsEnabled = $false }
+    $viewButton.Add_Click($script:OnViewClick)
     $w.FindName('CloseButton').Add_Click($script:OnCloseClick)
 
     # Newest toast takes the bottom slot; older ones glide up to make room.
@@ -215,8 +255,13 @@ $script:OnTick = {
     while ([DshPingPipe]::TryNext([ref]$line)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         $title = ''
-        try { $title = [string]($line | ConvertFrom-Json).title } catch { $title = '' }
-        & $script:ShowToast $title
+        $sid = ''
+        try {
+            $payload = $line | ConvertFrom-Json
+            $title = [string]$payload.title
+            if ($null -ne $payload.id) { $sid = [string]$payload.id }
+        } catch { }
+        & $script:ShowToast $title $sid
     }
     if ([DshPingPipe]::Closed) {
         $script:pipeClosed = $true

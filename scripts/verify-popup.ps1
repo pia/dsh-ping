@@ -1,13 +1,21 @@
 ﻿# Verification for the dsh-ping popup host (Windows PowerShell 5.1).
 # Starts popup.ps1 muted, sends three reminders, checks the stack geometry,
 # proves WM_CLOSE is ignored, closes the middle toast through UI Automation
-# and checks that the toast above it slides down into the gap, then closes
-# the rest and checks that the host exits after stdin ends.
+# and checks that the toast above it slides down into the gap. Then clicks
+# 查看 on the top toast and checks that an open request arrives on stdout
+# (with 查看 left of 关闭) and that the toast stays open. Finally closes the
+# rest and checks that the host exits after stdin ends.
 $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path $PSScriptRoot -Parent
 $popupScript = Join-Path $rootDir 'popup.ps1'
 $chime = Join-Path $rootDir 'assets\chime.wav'
-$titles = @('验证弹窗 A', '验证弹窗 B', '验证弹窗 C')   # A is sent first -> ends on top
+# A is sent first -> ends on top
+$entries = @(
+  [ordered]@{ title = '验证弹窗 A'; id = 'session-A' },
+  [ordered]@{ title = '验证弹窗 B'; id = 'session-B' },
+  [ordered]@{ title = '验证弹窗 C'; id = 'session-C' }
+)
+$titles = @($entries | ForEach-Object { $_.title })
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -46,13 +54,18 @@ function Get-Rect([string]$Title) {
   return $r
 }
 
-function Close-ByButton([string]$Title) {
+function Find-Button([string]$Title, [string]$ButtonName) {
   $h = [PingWin]::Find($Title)
   if ($h -eq [IntPtr]::Zero) { throw "window not found: $Title" }
   $ui = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '关闭')
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $ButtonName)
   $btn = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-  if ($null -eq $btn) { throw "close button not found: $Title" }
+  if ($null -eq $btn) { throw "button [$ButtonName] not found: $Title" }
+  return $btn
+}
+
+function Invoke-Button([string]$Title, [string]$ButtonName) {
+  $btn = Find-Button $Title $ButtonName
   $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
@@ -70,8 +83,8 @@ $psi.EnvironmentVariables['DSH_PING_SOUND'] = '0'
 $proc = [System.Diagnostics.Process]::Start($psi)
 try {
   $stdin = $proc.StandardInput.BaseStream
-  foreach ($t in $titles) {
-    $line = (ConvertTo-Json -InputObject @{ title = $t } -Compress) + "`n"
+  foreach ($entry in $entries) {
+    $line = (ConvertTo-Json -InputObject $entry -Compress) + "`n"
     $bytes = [Text.Encoding]::UTF8.GetBytes($line)
     $stdin.Write($bytes, 0, $bytes.Length)
     $stdin.Flush()
@@ -102,6 +115,13 @@ try {
   if ($a1.L -lt ($wa.Right - 600)) { throw "stack is not at the right edge: L=$($a1.L) workarea=$($wa.Right)" }
   'stack geometry: pass'
 
+  # 查看 must sit to the left of 关闭.
+  $viewRect = (Find-Button $titles[0] '查看').Current.BoundingRectangle
+  $closeRect = (Find-Button $titles[0] '关闭').Current.BoundingRectangle
+  "buttons on top toast: 查看 [$([int]$viewRect.Left)..$([int]$viewRect.Right)]  关闭 [$([int]$closeRect.Left)..$([int]$closeRect.Right)]"
+  if ($viewRect.Right -gt $closeRect.Left + 1) { throw '查看 is not to the left of 关闭' }
+  'button order (查看 left of 关闭): pass'
+
   # WM_CLOSE must be ignored.
   $hB = [PingWin]::Find($titles[1])
   [void][PingWin]::PostMessage($hB, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -110,7 +130,7 @@ try {
   'WM_CLOSE ignored: pass'
 
   # Close the middle toast; the top toast must fall into its slot.
-  Close-ByButton $titles[1]
+  Invoke-Button $titles[1] '关闭'
   Start-Sleep -Milliseconds 800
   if ([PingWin]::Find($titles[1]) -ne [IntPtr]::Zero) { throw 'middle toast still open after clicking the close button' }
   $a2 = Get-Rect $titles[0]
@@ -120,9 +140,19 @@ try {
   if ([Math]::Abs($c2.T - $c1.T) -gt 2) { throw 'bottom toast moved unexpectedly' }
   'reflow after close: pass'
 
-  # Close the remaining two through their buttons.
-  Close-ByButton $titles[0]
-  Close-ByButton $titles[2]
+  # 查看 must emit an open request on stdout and must NOT close the toast.
+  Invoke-Button $titles[0] '查看'
+  $openLine = $proc.StandardOutput.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($openLine)) { throw '查看 did not write an open request to stdout' }
+  $open = $openLine | ConvertFrom-Json
+  if ($open.action -ne 'open' -or $open.sessionId -ne 'session-A') { throw "unexpected open request: $openLine" }
+  if ([PingWin]::Find($titles[0]) -eq [IntPtr]::Zero) { throw '查看 closed the toast; it must stay open' }
+  "view click emitted: $openLine"
+  'view button emits open request and keeps toast open: pass'
+
+  # Close the remaining two through their Close buttons.
+  Invoke-Button $titles[0] '关闭'
+  Invoke-Button $titles[2] '关闭'
   Start-Sleep -Milliseconds 900
   if ([PingWin]::Find($titles[0]) -ne [IntPtr]::Zero -or [PingWin]::Find($titles[2]) -ne [IntPtr]::Zero) { throw 'remaining toasts did not close' }
   'remaining toasts closed: pass'
