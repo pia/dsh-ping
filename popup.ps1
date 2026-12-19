@@ -125,7 +125,7 @@ $script:xaml = @'
       </StackPanel>
       <TextBlock Grid.Row="1" x:Name="BodyText" Margin="0,8,0,0" VerticalAlignment="Top"
                  Foreground="#FFA8B0BC" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13"
-                 Text="本轮对话已完成，点击「查看」打开对话，或点「关闭」收起提醒"/>
+                 TextWrapping="Wrap" Text="本轮对话已完成，点击「查看」打开对话，或点「关闭」收起提醒"/>
       <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
         <Button x:Name="ViewButton" Content="查看" Style="{StaticResource PingButton}" Background="#FF2F6FE0" Margin="0,0,8,0"/>
         <Button x:Name="CloseButton" Content="关闭" Style="{StaticResource PingButton}" Background="#FF3B4150" Margin="0"/>

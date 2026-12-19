@@ -7,12 +7,13 @@
 
 - **dsh-ping**：DeepSeek Harness（DSH）的 Windows 桌面提醒插件。主对话一轮回复**正常完成**时，在屏幕右下角弹出置顶提醒窗（标题 = 该对话的会话标题），播放轻柔提示音；多条提醒自下而上堆叠，关闭任意一条后上方提醒平滑下落补位。
 - 仓库：<https://github.com/pia/dsh-ping>（Public，MIT）。
-- 当前版本：**1.2.0**（见 `package.json`）。包名 = bundle 名 = 插件行 id = `dsh-ping`。
+- 当前版本：**1.2.2**（见 `package.json`）。包名 = bundle 名 = 插件行 id = `dsh-ping`。
 - 运行要求：Windows；DSH `^0.3.0-rc.4`（在 `0.3.0-rc.4` 上验证）；使用系统自带的 **Windows PowerShell 5.1 + WPF**，无第三方依赖、无构建脚本。
 - 已实现能力：
   - 监听 `session/event` 的 `turn/end`（`reason.kind === 'completed'`）；跳过 `subagent` / `side` 会话；中止、出错不提醒。
   - 标题用 `ctx.get('sessionTitle')?.get(session)?.title`，为空回落「对话已完成」。
   - 弹窗：右下角置顶、自下而上堆叠、**只有「关闭」按钮能关闭**（Alt+F4 / WM_CLOSE 会被拦截）、不自动消失；关闭中间一条后上方平滑下落补位。
+  - 正文 `BodyText` 必须 `TextWrapping="Wrap"`（否则 380 px 宽的卡片会把最后几个字截掉；正文占两行，行高 17 px，卡片高度不变）。
   - 弹窗按钮：`查看` 在 `关闭` 左侧。点「查看」→ 把 DSH 窗口带到前台、切到对应会话，并**自动关闭这一条提醒窗**（上方提醒随即下落补位）；`关闭` 只关窗不跳转。
   - 提示音 `assets/chime.wav`：D 大调四音上行琶音（D5→F#5→A5→D6，约 1.9 s），由 `scripts/make_chime.py` 合成。
   - 静音配置：插件行 `config: { sound: false }`。
@@ -55,6 +56,7 @@ DSH Host 进程
 | `package.json` | `dsh.bundle.patch`、`dsh.client`、exports、files、engines、版本 |
 | `cordis.patch.yml` | 插入插件行 `id: dsh-ping, name: dsh-ping` |
 | `locale/*.json`、`icon.svg` | 插件管理器显示元数据与图标 |
+| `docs/screenshots/*.png` | README 用的模拟效果截图（`notifications.png` 堆叠、`reflow.png` 补位前后、`single-toast.png` 单条；通过 HTML + headless Chrome 渲染的合成图，标题为虚构示例） |
 | `README.md` | 面向用户/安装者的说明（安装、配置、验证、限制） |
 | `AGENTS.local.md` | 本机环境笔记（gitignore，不公开） |
 

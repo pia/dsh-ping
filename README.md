@@ -6,6 +6,22 @@
 >
 > A Windows desktop notification plugin for DeepSeek Harness. When a main conversation turn completes, dsh-ping shows a topmost bottom-right toast titled with the conversation title and plays a soft ascending chime. Toasts stack upward; closing one slides the ones above it down into the gap. Each toast has a 查看 (View) button that jumps to the conversation and dismisses that toast, and a 关闭 (Close) button that dismisses it without opening anything.
 
+## 效果截图
+
+> 以下为模拟场景截图（示例标题均为虚构的演示内容，不含真实用户数据）。
+
+**三条提醒堆叠在桌面右下角**
+
+![三条提醒堆叠在桌面右下角](docs/screenshots/notifications.png)
+
+**关闭中间一条后，上方提醒自动下落补位**
+
+![关闭中间一条后，上方提醒自动下落补位](docs/screenshots/reflow.png)
+
+**单条提醒：「查看」在「关闭」左侧**
+
+![单条提醒](docs/screenshots/single-toast.png)
+
 ## 特性
 
 - 主对话每一轮**正常完成**（`turn/end` → `completed`）时，在屏幕右下角弹出置顶的提醒窗，并播放一段**轻柔的四音上行琶音**（D 大调，由 `scripts/make_chime.py` 合成，无第三方音频素材）。
