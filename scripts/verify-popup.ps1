@@ -6,7 +6,7 @@
 $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path $PSScriptRoot -Parent
 $popupScript = Join-Path $rootDir 'popup.ps1'
-$chime = Join-Path $rootDir 'assets\dingdong.wav'
+$chime = Join-Path $rootDir 'assets\chime.wav'
 $titles = @('验证弹窗 A', '验证弹窗 B', '验证弹窗 C')   # A is sent first -> ends on top
 
 Add-Type -AssemblyName UIAutomationClient

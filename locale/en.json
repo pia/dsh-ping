@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Completion ping (dsh-ping)",
-    "description": "When a main conversation turn completes, shows a topmost toast at the bottom-right of the screen and plays a ding-dong chime. The toast title is the conversation title. Toasts stack upward from the corner; closing one slides the toasts above it down to fill the gap. Windows only; set sound: false in the plugin config to mute."
+    "description": "When a main conversation turn completes, shows a topmost toast at the bottom-right of the screen and plays a soft four-note ascending chime. The toast title is the conversation title. Toasts stack upward from the corner; closing one slides the toasts above it down to fill the gap. Windows only; set sound: false in the plugin config to mute."
   }
 }

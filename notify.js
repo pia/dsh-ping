@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const POPUP_SCRIPT = fileURLToPath(new URL('./popup.ps1', import.meta.url));
-const CHIME_FILE = fileURLToPath(new URL('./assets/dingdong.wav', import.meta.url));
+const CHIME_FILE = fileURLToPath(new URL('./assets/chime.wav', import.meta.url));
 
 /**
  * Whether a committed session event ends a completed turn of a main conversation.

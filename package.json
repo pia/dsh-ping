@@ -2,7 +2,7 @@
   "name": "dsh-ping",
   "version": "1.1.0",
   "private": true,
-  "description": "A desktop ping for DeepSeek Harness: a bottom-right toast with a ding-dong chime when a conversation finishes. Stacks multiple toasts and slides them down as you close them.",
+  "description": "A desktop ping for DeepSeek Harness: a bottom-right toast with a soft ascending chime when a conversation finishes. Stacks multiple toasts and slides them down as you close them.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -13,7 +13,7 @@
     "index.js",
     "notify.js",
     "popup.ps1",
-    "assets/dingdong.wav",
+    "assets/chime.wav",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

@@ -2,7 +2,7 @@
   dsh-ping popup host — one native WPF process that owns every toast window.
   Node writes one JSON line per notification to stdin; this process stacks the
   windows at the bottom-right of the primary screen, reflows them with a short
-  slide animation when one closes, plays the ding-dong chime, and exits once
+  slide animation when one closes, plays the soft chime, and exits once
   stdin has ended and the last window is closed.
 
     stdin line: {"title":"..."}
