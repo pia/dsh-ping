@@ -4,7 +4,7 @@
 
 > `dsh` = DeepSeek Harness，`ping` = 轻推 / 提醒一下。
 >
-> A Windows desktop notification plugin for DeepSeek Harness. When a main conversation turn completes, dsh-ping shows a topmost bottom-right toast titled with the conversation title and plays a soft ascending chime. Toasts stack upward; closing one slides the ones above it down into the gap. Each toast has a 查看 (View) button that jumps to the conversation, and a 关闭 (Close) button — only Close dismisses the toast.
+> A Windows desktop notification plugin for DeepSeek Harness. When a main conversation turn completes, dsh-ping shows a topmost bottom-right toast titled with the conversation title and plays a soft ascending chime. Toasts stack upward; closing one slides the ones above it down into the gap. Each toast has a 查看 (View) button that jumps to the conversation and dismisses that toast, and a 关闭 (Close) button that dismisses it without opening anything.
 
 ## 特性
 
@@ -13,7 +13,7 @@
 - 多条提醒**自下而上堆叠**：新提醒从底部出现，已有提醒平滑上移；点某条的「关闭」后，上方的提醒会**平滑下落补位**（约 0.24 秒动画），不会悬空。
   - 没有「最多三层」的硬上限：以 1920×1080、任务栏 40 px 的屏幕为例，最多整齐排 6 层；再多时最上面的窗口会停在屏幕顶部并相互重叠。
 - **只有点弹窗里的「关闭」按钮才会关闭**（Alt+F4 / WM_CLOSE 会被拦截）；不自动消失、无超时。
-- 「关闭」左侧有**「查看」按钮**：点击后会把 DeepSeek Harness 窗口带到前台，并**切换到对应的那个对话**。点「查看」不会关闭提醒窗，你仍可随后点「关闭」收起它。
+- 「关闭」左侧有**「查看」按钮**：点击后会把 DeepSeek Harness 窗口带到前台、**切换到对应的那个对话**，并同时**关闭这一条提醒窗**（不用再点一次「关闭」）。
 - 只提醒主对话；子智能体（subagent）与 side 会话不弹；中止、出错、被拦截的轮次不弹。
 - 仅支持 Windows（使用系统自带的 Windows PowerShell 5.1 + WPF，无需安装依赖）。
 - 提醒窗由 Host 侧直接弹出，不依赖页面是否打开或窗口是否最小化；与其他通知插件互不影响。
@@ -57,7 +57,7 @@ git clone https://github.com/pia/dsh-ping.git
 
 - **插件 → 已安装** 中能看到 **dsh-ping**（版本 1.1.0 或更高），并且处于开启状态。
 - 打开任意一个主对话、等它这一轮回复完成：右下角弹出标题为该对话标题的提醒窗，同时响起提示音。
-- 点弹窗上的 **查看**：DeepSeek Harness 窗口会切到前台并显示该对话（提醒窗保持打开）。
+- 点弹窗上的 **查看**：DeepSeek Harness 窗口会切到前台并显示该对话，同时该提醒窗自动关闭（上方提醒平滑下落补位）。
 - 连续触发多条（例如同时开多个会话让它们完成）时，提醒会自下而上堆叠；关掉中间一条，上方的提醒会平滑下落补位。
 
 ## 配置
@@ -74,7 +74,7 @@ git clone https://github.com/pia/dsh-ping.git
 ## 工作原理
 
 - `index.js`（Host 插件）监听 `session/event`，筛出主对话的 `turn/end`（`completed`），通过 `ctx.get('sessionTitle')` 读取会话标题，并把 `{ title, id: session.id }` 发给弹窗宿主；同时在 DSH 的 web server 上注册两个路由：`GET /__dsh-ping/events`（SSE）与 `POST /__dsh-ping/raise`（唤回窗口）。
-- `notify.js` 维护一个常驻的弹窗宿主连接：第一次提醒时启动一个 PowerShell/WPF 进程，之后每条提醒都是写到其 stdin 的一行 JSON（`{"title":"…","id":"…"}`）；同时读取它的 stdout。当你在弹窗里点「查看」，弹窗宿主往 stdout 写 `{"action":"open","sessionId":"…"}`，Host 收到后通过 SSE 推给已连接的 DSH 页面。
+- `notify.js` 维护一个常驻的弹窗宿主连接：第一次提醒时启动一个 PowerShell/WPF 进程，之后每条提醒都是写到其 stdin 的一行 JSON（`{"title":"…","id":"…"}`）；同时读取它的 stdout。当你在弹窗里点「查看」，弹窗宿主往 stdout 写 `{"action":"open","sessionId":"…"}`，Host 收到后通过 SSE 推给已连接的 DSH 页面；弹窗宿主随后自动关闭这一条提醒窗。
 - `client.js`（Client 半区）不注册任何界面；它用 `EventSource` 订阅 `/__dsh-ping/events`，收到会话事件后调用 `ctx.uiWorkspace.openSession(sessionId)` 切到该对话，并尝试通过桌面外壳或 `/__dsh-ping/raise` 把 DSH 窗口带到前台。
 - `popup.ps1` 单进程持有所有提醒窗：在右下角按槽位排布、关闭时用动画重新排布并让上方窗口下落补位、播放提示音、处理「查看 / 关闭」按钮；stdin 断开且窗口全部关闭后自行退出。
 
@@ -90,8 +90,8 @@ git clone https://github.com/pia/dsh-ping.git
 | `cordis.patch.yml` | Bundle 补丁，插入 `dsh-ping` 插件行 |
 | `locale/*.json`、`icon.svg` | 插件管理器显示元数据与图标 |
 | `scripts/test-notify.mjs` | 逻辑单元测试 |
-| `scripts/verify-popup.ps1` | 弹窗行为自检（右下角位置、堆叠间距、WM_CLOSE 忽略、关闭后上方补位、「查看」在「关闭」左侧且发出打开请求） |
-| `scripts/preview.mjs` | 手动预览：带声音弹出示例提醒，逐条关闭后退出；点「查看」会打印它请求打开的会话 id |
+| `scripts/verify-popup.ps1` | 弹窗行为自检（右下角位置、堆叠间距、WM_CLOSE 忽略、关闭后上方补位、「查看」在「关闭」左侧、发出打开请求并自动关窗） |
+| `scripts/preview.mjs` | 手动预览：带声音弹出示例提醒，逐条关闭后退出；点「查看」会打印它请求打开的会话 id 并关闭该条提醒 |
 
 ## 本地开发与验证
 
@@ -103,7 +103,7 @@ node scripts/test-notify.mjs
 # 弹窗行为自检（测试时静音；会短暂弹出三个测试窗并自动点「关闭」）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-popup.ps1
 # 手动预览三条带声音的提醒（约 1.9 秒的四音提示音）
-# 会一直停留，逐条点「关闭」观察上方提醒下落补位；全部关完后脚本退出
+# 会一直停留，逐条点「关闭」或「查看」观察上方提醒下落补位；全部关完后脚本退出
 node scripts/preview.mjs
 ```
 
@@ -115,7 +115,7 @@ node scripts/preview.mjs
 - 提示音音量跟随系统音量，没有单独的插件音量设置。
 - 提醒超过屏幕可容纳的层数时，最上面的窗口会停在屏幕顶部并相互重叠（不会丢失，可逐条关闭）。
 - 「查看」依赖 DSH 页面里已加载本插件的 Client 半区，以及弹窗宿主与 Host 的通信：刚安装或升级本插件后，如果点「查看」没有切到对话，请刷新 DSH 界面或重启一次 DeepSeek Harness。
-- `node scripts/preview.mjs` 只模拟弹窗，不与 DSH 通信：点「查看」只会在终端打印它请求打开的会话 id。
+- `node scripts/preview.mjs` 只模拟弹窗，不与 DSH 通信：点「查看」只会在终端打印它请求打开的会话 id，并关闭该条提醒。
 
 ## License
 

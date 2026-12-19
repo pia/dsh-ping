@@ -9,8 +9,9 @@
 
   When the user clicks 查看 on a toast, the host writes one JSON line to stdout:
       {"action":"open","sessionId":"<session id>"}
-  Node forwards that to the connected DeepSeek Harness page, which opens the
-  conversation. 查看 never closes the toast; only 关闭 does.
+  and then closes that toast (the same closing path as 关闭, so the windows
+  above it slide down). 查看 opens the conversation and dismisses its toast in
+  one click; 关闭 dismisses without opening anything.
 
     env: DSH_PING_CHIME       path to the chime WAV
          DSH_PING_SOUND       "0" mutes the chime
@@ -198,7 +199,7 @@ $script:OnCloseClick = {
     }
 }
 
-# 查看: tell Node which conversation to open. The toast stays on screen.
+# 查看: tell Node which conversation to open, then close this toast.
 $script:OnViewClick = {
     param($sender, $eventArgs)
     $w = [System.Windows.Window]::GetWindow($sender)
@@ -210,6 +211,8 @@ $script:OnViewClick = {
         [Console]::Out.Write($payload + "`n")
         [Console]::Out.Flush()
     } catch { }
+    $w.Tag.AllowClose = $true
+    $w.Close()
 }
 
 $script:ShowToast = {

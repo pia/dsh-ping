@@ -1,6 +1,6 @@
 {
   "name": "dsh-ping",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "A desktop ping for DeepSeek Harness: a bottom-right toast with a soft ascending chime when a conversation finishes. Stacks multiple toasts, slides them down as you close them, and jumps to the conversation when you click View.",
   "type": "module",

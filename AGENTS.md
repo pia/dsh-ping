@@ -13,7 +13,7 @@
   - 监听 `session/event` 的 `turn/end`（`reason.kind === 'completed'`）；跳过 `subagent` / `side` 会话；中止、出错不提醒。
   - 标题用 `ctx.get('sessionTitle')?.get(session)?.title`，为空回落「对话已完成」。
   - 弹窗：右下角置顶、自下而上堆叠、**只有「关闭」按钮能关闭**（Alt+F4 / WM_CLOSE 会被拦截）、不自动消失；关闭中间一条后上方平滑下落补位。
-  - 弹窗按钮：`查看` 在 `关闭` 左侧。点「查看」→ 把 DSH 窗口带到前台并切到对应会话；**点「查看」不会关闭提醒窗**。
+  - 弹窗按钮：`查看` 在 `关闭` 左侧。点「查看」→ 把 DSH 窗口带到前台、切到对应会话，并**自动关闭这一条提醒窗**（上方提醒随即下落补位）；`关闭` 只关窗不跳转。
   - 提示音 `assets/chime.wav`：D 大调四音上行琶音（D5→F#5→A5→D6，约 1.9 s），由 `scripts/make_chime.py` 合成。
   - 静音配置：插件行 `config: { sound: false }`。
 
@@ -51,7 +51,7 @@ DSH Host 进程
 | `scripts/make_chime.py` | 合成 `assets/chime.wav` |
 | `scripts/test-notify.mjs` | 逻辑单元测试（事件判定、标题、协议编码） |
 | `scripts/verify-popup.ps1` | 弹窗宿主自检（几何、按钮顺序、WM_CLOSE、补位、查看输出、退出） |
-| `scripts/preview.mjs` | 手动预览（带声音、三条；点查看只打印假会话 id） |
+| `scripts/preview.mjs` | 手动预览（带声音、三条；点查看打印假会话 id 并关闭该条提醒） |
 | `package.json` | `dsh.bundle.patch`、`dsh.client`、exports、files、engines、版本 |
 | `cordis.patch.yml` | 插入插件行 `id: dsh-ping, name: dsh-ping` |
 | `locale/*.json`、`icon.svg` | 插件管理器显示元数据与图标 |
@@ -119,7 +119,7 @@ DSH Host 进程
   - 每个窗口的状态放 `$w.Tag = @{ AllowClose = $false; SessionId = $sessionId }`。**不要**用单一脚本级标志（多窗口）。WPF 事件处理器定义在脚本作用域（`$script:OnClosing` / `$script:OnClosed` / `$script:OnCloseClick` / `$script:OnViewClick`），共享容器用 `$script:windows` / `$script:Relayout` 等 `$script:` 变量；事件里的局部变量不可依赖闭包捕获。
   - `OnClosing`：`if (-not $sender.Tag.AllowClose) { $eventArgs.Cancel = $true }`。
   - `OnCloseClick`：`[System.Windows.Window]::GetWindow($sender)` → `Tag.AllowClose = $true` → `Close()`（唯一关闭途径）。
-  - `OnViewClick`：读 `$w.Tag.SessionId`，非空才向 stdout 写 open 帧；**不**改 AllowClose / 不 Close。无 `SessionId` 时 `ViewButton.IsEnabled = $false`（`preview.mjs` 会带假 id 所以可点；旧版调用无 id）。
+  - `OnViewClick`：读 `$w.Tag.SessionId`，非空才向 stdout 写 open 帧；随后 `Tag.AllowClose = $true` 并 `Close()`（与「关闭」走同一条关闭/补位路径，点一下既跳转又收起提醒）。无 `SessionId` 时 `ViewButton.IsEnabled = $false`（`preview.mjs` 会带假 id 所以可点；旧版调用无 id）。
   - `OnClosed`：从 `$script:windows` 移除自己 → `& $script:Relayout` → 若 `$script:pipeClosed -and windows.Count -eq 0` 则 `timer.Stop()` + `app.Shutdown()`。
   - 布局动画 `$script:Relayout`：逐窗口算 `TopFor(i)`，与当前 `$w.Top` 差 <0.5 跳过；否则 `DoubleAnimation`（From=`$w.Top`，To=目标，Duration 240 ms，CubicEase EaseOut）动画 `[System.Windows.Window]::TopProperty`。新窗另有 180 ms 淡入（Opacity 0→1）。动画是 HoldEnd，下一次动画的 From 取当前生效的 Top 即可连续重定向。
   - 退出条件：stdin EOF 后若还有窗口，不退出，等窗口全部关闭；每次 tick 检查 `[DshPingPipe]::Closed`。
@@ -150,7 +150,7 @@ python scripts/make_chime.py
 2. `查看` 的 UIA 外框右边界 ≤ `关闭` 的左边界（当前实测 查看 1729–1805、关闭 1813–1889）；
 3. 对中间窗口 `PostMessage WM_CLOSE` 后窗口仍在；
 4. 点中间窗口的「关闭」→ 该窗口消失；上方 A 的 `Top` 由 552→710（落入中间槽位 ±3），底部 C 仍 868（±2）；
-5. 点 A 的「查看」→ `StandardOutput.ReadLine()` 读到 `{"action":"open","sessionId":"session-A"}`（键序不限），且 A 仍在；
+5. 点 A 的「查看」→ `StandardOutput.ReadLine()` 读到 `{"action":"open","sessionId":"session-A"}`（键序不限）；约 0.6 秒后 A 已消失、底部 C 仍在且位置不变；最后用「关闭」把 C 关掉；
 6. 关闭剩余窗口后 `$stdin.Close()`，宿主进程 4 秒内退出（退出码 0）。
 
 注意：`verify-popup.ps1` 和 `popup.ps1` 一样**必须 UTF-8 BOM**；它用 Windows PowerShell 5.1 的 `UIAutomationClient`/`System.Windows.Forms`（PowerShell 7 通常没有这些程序集）。
@@ -159,7 +159,7 @@ python scripts/make_chime.py
 - Host：伪造 `ctx`（`on` 收集 handlers、`effect` 收集 disposer、`inject(['webServer'], cb)` 给一个记录路由的 fake `webServer.register`、`get('sessionTitle')` 返回 `{ get: () => ({ title }) }`）；调 `apply(ctx, { sound: false })`；用伪 `res` 订阅 `/__dsh-ping/events` 断言先收到 `retry:` 帧；调用 `handlers.get('session/event')({ id: 'sess-1', header: {} }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })` 弹真实窗；用 UIA 点「查看」，断言 SSE 伪 `res` 收到 `event: session` 且 sessionId 正确。
 - Client：mock `globalThis.window.__ModuleLoader__` 捕获定义、mock `EventSource`（记录 URL 与 listeners）、mock `globalThis.fetch` 与 `window.focus`；`import('client.js')` 后调 `factory()`、`apply(fakeCtx)`，触发 `session` listener，断言 `fakeCtx.uiWorkspace.openSession('abc-123')` 被调用、`fetch('/__dsh-ping/raise', {method:'POST'})` 被调用、dispose 后 `close()` 被调用。
 
-真实 DSH 内的验证：改完后需要让 DSH 重载（见 §4；**改/新增 client.js 必须刷新页面或重启 DSH**）。然后完成任意主对话：右下角弹出提醒（标题 = 会话标题、响提示音）→ 点「查看」→ DSH 窗口到前台并切到该对话，提醒窗仍保留 → 点「关闭」收起。若是本轮结束时的提醒上「查看」是灰的或点了没反应，通常是当前 DSH 页面仍跑旧代码（Host 旧实例没拿到 session id，或 client.js 未加载）；重启/刷新后即可。
+真实 DSH 内的验证：改完后需要让 DSH 重载（见 §4；**改/新增 client.js 必须刷新页面或重启 DSH**）。然后完成任意主对话：右下角弹出提醒（标题 = 会话标题、响提示音）→ 点「查看」→ DSH 窗口到前台并切到该对话，同时该提醒窗自动关闭（上方提醒平滑下落补位）。若是本轮结束时的提醒上「查看」是灰的或点了没反应，通常是当前 DSH 页面仍跑旧代码（Host 旧实例没拿到 session id，或 client.js 未加载）；重启/刷新后即可。
 
 > 在普通终端工具的 Job 里跑测试时：带 WPF 弹窗的 PowerShell 子进程会随命令/Job 结束而被杀；跨工具调用没法保留弹窗。要么在一条命令里做完（起后台任务 → 另一调用点按钮 → 收结果，保持 Job 活着），要么在真实 DSH 里测。
 
@@ -196,7 +196,8 @@ python scripts/make_chime.py
 
 ## 6. 后续可做（未实现）
 
-- 弹窗可配置：音量、提示音（多选/自定义 WAV）、最大保留层数（例如最多 3 条）或超过时排队/合并、「查看」后是否自动关闭（当前按用户要求保留提醒窗，**只有「关闭」能关；改这个前先问用户**）。
+- 弹窗可配置：音量、提示音（多选/自定义 WAV）、最大保留层数（例如最多 3 条）或超过时排队/合并。
+- 「查看」已按用户要求实现为「跳转并关闭该条提醒」；如果以后想改成保留提醒窗，先问用户。
 - 多显示器 / 逐显示器 DPI 的右下角定位（当前固定主显示器工作区）。
 - 点击弹窗主体（非按钮）也能打开对话。
 - 弹窗内静态文案本地化（目前 XAML 里写死中文）。

@@ -3,8 +3,9 @@
 # proves WM_CLOSE is ignored, closes the middle toast through UI Automation
 # and checks that the toast above it slides down into the gap. Then clicks
 # 查看 on the top toast and checks that an open request arrives on stdout
-# (with 查看 left of 关闭) and that the toast stays open. Finally closes the
-# rest and checks that the host exits after stdin ends.
+# (with 查看 left of 关闭) and that this toast closes itself while the bottom
+# one stays put. Finally closes the last toast and checks that the host exits
+# after stdin ends.
 $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path $PSScriptRoot -Parent
 $popupScript = Join-Path $rootDir 'popup.ps1'
@@ -140,22 +141,25 @@ try {
   if ([Math]::Abs($c2.T - $c1.T) -gt 2) { throw 'bottom toast moved unexpectedly' }
   'reflow after close: pass'
 
-  # 查看 must emit an open request on stdout and must NOT close the toast.
+  # 查看 must emit an open request on stdout and then close that toast.
   Invoke-Button $titles[0] '查看'
   $openLine = $proc.StandardOutput.ReadLine()
   if ([string]::IsNullOrWhiteSpace($openLine)) { throw '查看 did not write an open request to stdout' }
   $open = $openLine | ConvertFrom-Json
   if ($open.action -ne 'open' -or $open.sessionId -ne 'session-A') { throw "unexpected open request: $openLine" }
-  if ([PingWin]::Find($titles[0]) -eq [IntPtr]::Zero) { throw '查看 closed the toast; it must stay open' }
   "view click emitted: $openLine"
-  'view button emits open request and keeps toast open: pass'
+  Start-Sleep -Milliseconds 600
+  if ([PingWin]::Find($titles[0]) -ne [IntPtr]::Zero) { throw '查看 did not close the toast' }
+  if ([PingWin]::Find($titles[2]) -eq [IntPtr]::Zero) { throw '查看 closed an unrelated toast' }
+  $c3 = Get-Rect $titles[2]
+  if ([Math]::Abs($c3.T - $c1.T) -gt 2) { throw 'the remaining toast moved unexpectedly after 查看' }
+  'view button emits open request and closes its toast: pass'
 
-  # Close the remaining two through their Close buttons.
-  Invoke-Button $titles[0] '关闭'
+  # Close the last remaining toast through its Close button.
   Invoke-Button $titles[2] '关闭'
   Start-Sleep -Milliseconds 900
-  if ([PingWin]::Find($titles[0]) -ne [IntPtr]::Zero -or [PingWin]::Find($titles[2]) -ne [IntPtr]::Zero) { throw 'remaining toasts did not close' }
-  'remaining toasts closed: pass'
+  if ([PingWin]::Find($titles[2]) -ne [IntPtr]::Zero) { throw 'remaining toast did not close' }
+  'remaining toast closed: pass'
 
   # Closing stdin with no windows left must end the host process.
   $stdin.Close()
