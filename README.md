@@ -95,6 +95,8 @@ git clone https://github.com/pia/dsh-ping.git
 
 ## 本地开发与验证
 
+> 给续改 AI / 开发者的完整手册见 [AGENTS.md](./AGENTS.md)：架构与数据流、stdin/stdout 协议、SSE 路由、测试断言、踩坑清单与发布流程。
+
 ```powershell
 # 逻辑单元测试
 node scripts/test-notify.mjs
