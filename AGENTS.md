@@ -7,12 +7,13 @@
 
 - **dsh-ping**：DeepSeek Harness（DSH）的 Windows 桌面提醒插件。主对话一轮回复**正常完成**时，在屏幕右下角弹出置顶提醒窗（标题 = 该对话的会话标题），播放轻柔提示音；多条提醒自下而上堆叠，关闭任意一条后上方提醒平滑下落补位。
 - 仓库：<https://github.com/pia/dsh-ping>（Public，MIT）。
-- 当前版本：**1.2.2**（见 `package.json`）。包名 = bundle 名 = 插件行 id = `dsh-ping`。
+- 当前版本：**1.2.3**（见 `package.json`）。包名 = bundle 名 = 插件行 id = `dsh-ping`。
 - 运行要求：Windows；DSH `^0.3.0-rc.4`（在 `0.3.0-rc.4` 上验证）；使用系统自带的 **Windows PowerShell 5.1 + WPF**，无第三方依赖、无构建脚本。
 - 已实现能力：
   - 监听 `session/event` 的 `turn/end`（`reason.kind === 'completed'`）；跳过 `subagent` / `side` 会话；中止、出错不提醒。
   - 标题用 `ctx.get('sessionTitle')?.get(session)?.title`，为空回落「对话已完成」。
   - 弹窗：右下角置顶、自下而上堆叠、**只有「关闭」按钮能关闭**（Alt+F4 / WM_CLOSE 会被拦截）、不自动消失；关闭中间一条后上方平滑下落补位。
+  - 自动跟随主显示器工作区/分辨率变化：远程控制（UU远程等）连接或断开时虚拟显示器可能改变屏幕尺寸，已显示的提醒会重新贴到新的右下角，新提醒直接用新坐标（不再使用启动时缓存的矩形）。
   - 正文 `BodyText` 必须 `TextWrapping="Wrap"`（否则 380 px 宽的卡片会把最后几个字截掉；正文占两行，行高 17 px，卡片高度不变）。
   - 弹窗按钮：`查看` 在 `关闭` 左侧。点「查看」→ 把 DSH 窗口带到前台、切到对应会话，并**自动关闭这一条提醒窗**（上方提醒随即下落补位）；`关闭` 只关窗不跳转。
   - 提示音 `assets/chime.wav`：D 大调四音上行琶音（D5→F#5→A5→D6，约 1.9 s），由 `scripts/make_chime.py` 合成。
@@ -113,7 +114,9 @@ DSH Host 进程
   - `[Console]::Out.Write($payload + "`n"); [Console]::Out.Flush()` 把「查看」请求写回 Node（stdout 是协议通道，**脚本里不要有任何其它 stdout 输出**；`Show()`、动画、赋值等都不要返回值。`$script:app.Run() | Out-Null` 也不要漏）。stdout 帧只有一种：`{"action":"open","sessionId":"<id>"}`（`ConvertTo-Json -Compress` 生成的键序可能不同，Node 只按字段判断）。
 - 窗口参数（改数字时要同步改 `scripts/verify-popup.ps1` 的断言与 `README.md` 的层数说明）：
   - `Width=404 Height=170`、`WindowStyle=None`、`AllowsTransparency=True`、`ResizeMode=NoResize`、`ShowInTaskbar=False`、`Topmost=True`、`ShowActivated=False`、`WindowStartupLocation=Manual`。
-  - 坐标系：`[System.Windows.SystemParameters]::WorkArea`（WPF DIP；自动跟随系统缩放；主显示器）。
+  - 坐标系：主显示器工作区的 WPF DIP（自动跟随系统缩放；仅主显示器）。
+  - **不要缓存工作区，也不要把 `SystemParametersInfo` 的像素值直接当 DIP**：弹窗宿主与 DSH 同生命周期，远程控制（UU远程 / GameViewer 虚拟显示器）连接或断开会在进程存活期间改变分辨率。`DshPingScreen.GetWorkArea()` 每次直接调用 `SystemParametersInfo(SPI_GETWORKAREA)`（WPF 会把进程变成 system-DPI-aware，之后返回的是物理像素），再除以 `GetDpiForSystem()/96` 换算成 WPF DIP。WPF 自己的 `SystemParameters.WorkArea` 内部有缓存（`_cacheValid`），脚本层的 `$script:area` 也会过期，两层都不能用。首次读取必须在 `New-Object System.Windows.Application` **之后**（那之前 SPI 返回被虚拟化的逻辑值，之后才是物理值）。
+  - `$script:UpdateArea` 重读工作区，变化时更新 `$script:area` 与 `$script:left` 并返回 `$true`；`OnTick` 在 `windows.Count > 0` 时每 60ms 调一次，变化就 `Relayout`；`ShowToast` 新建窗前也调一次。`Relayout` 同时同步所有窗口的 `Left`（直接赋值）和 `Top`（动画），所以屏幕变窄/变矮后左右、上下都会收回工作区内。
   - `left = area.Right - 404 - 2`；`top(i) = max(area.Top + 4, area.Bottom - 170 - 2 - i * 158)`；`$script:step = 158`。`i = 0` 是最底部 = 最新提醒；新窗 `windows.Insert(0, $w)` 插到最底，其余窗口索引 +1 被 Relayout 动画上移。
   - **没有三层上限**：1920×1080（工作区高约 1040）可整齐放 6 层；更多时顶端被 clamp 到 `area.Top + 4` 并重叠。
   - XAML 在 `$script:xaml` 里（每条提醒 `XamlReader.Load` 新建一个 Window）。`Window.Resources` 定义 `PingButton` 样式（76×30、圆角 8，hover/pressed/disabled 用 `Bd` 的 Opacity）。底部按钮顺序固定：`查看`（蓝 `#FF2F6FE0`，左，右 margin 8）在 `关闭`（灰 `#FF3B4150`）左侧。`查看`/`关闭`/`TitleText` 通过 `FindName` 取。`TextBlock` 标题宽度 310、单行省略。
@@ -148,7 +151,7 @@ python scripts/make_chime.py
 
 `scripts/verify-popup.ps1` 目前断言（改动 `popup.ps1` 的布局/按钮/协议时要同步维护）：
 
-1. 三条堆叠 `Top = 552 / 710 / 868`（间距 158 ± 3），位于主显示器工作区右下角、不越界；
+1. 三条堆叠间距 158 ± 3（当时工作区下 `Top` 为 540 / 698 / 856），位于主显示器工作区右下角、不越界；`Get-Rect` 用 `GetWindowRectDip` 把窗口矩形按窗口 DPI 归一化成 DIP（UIA 调用会改变测试线程的 DPI 上下文，200% 缩放下不归一化会得到翻倍的物理像素）。随后用 `SPI_SETWORKAREA` 把工作区临时缩到逻辑 1000×700，断言三窗跟随到新右下角（底窗 R≈998、B≈698、间距不变），再恢复原工作区并断言回到原右下角；不支持 `SPI_SETWORKAREA` 时该步输出 SKIPPED；
 2. `查看` 的 UIA 外框右边界 ≤ `关闭` 的左边界（当前实测 查看 1729–1805、关闭 1813–1889）；
 3. 对中间窗口 `PostMessage WM_CLOSE` 后窗口仍在；
 4. 点中间窗口的「关闭」→ 该窗口消失；上方 A 的 `Top` 由 552→710（落入中间槽位 ±3），底部 C 仍 868（±2）；
@@ -195,6 +198,8 @@ python scripts/make_chime.py
 10. **布局常量** 404 / 170 / 158 与 `verify-popup.ps1` 的 158/坐标阈值、README 的「1920×1080 可放 6 层」耦合，改一处要同步其它。
 11. `UIAutomationClient` / `System.Windows.Forms` 在 **Windows PowerShell 5.1**（`powershell.exe`）可用，PowerShell 7（`pwsh`）默认没有——测试脚本用 `powershell.exe -File` 跑。
 12. 本机曾有一个仅存在于本地安装副本的 `assets/dingdong.wav`（旧版文件名兼容，内容 = chime.wav）；仓库里已删。镜像同步 `/MIR` 会把它删掉——重启 DSH 后旧模块不再被加载，无需保留。
+13. **工作区/DPI 单位**：`popup.ps1` 的弹窗宿主常驻，不能把启动时的 `WorkArea` 存下来；WPF 的 `SystemParameters.WorkArea` 也有内部缓存。远程会话切换虚拟显示器分辨率后仍在运行的老托盘中弹窗会停在屏幕外。用 `DshPingScreen.GetWorkArea()` + `UpdateArea` 轮询解决。另注意加载 WPF / 创建 `Application` 后进程变为 system-DPI-aware：`SystemParametersInfo(SPI_GETWORKAREA)` 返回物理像素，需按 `GetDpiForSystem()/96` 换算 DIP；200% 缩放下验证脚本里 UIA 调用还可能切换线程 DPI 上下文导致 `GetWindowRect` 前后单位不一致，`verify-popup.ps1` 统一用 `GetWindowRectDip`。
+14. 改完 `popup.ps1` 已加载的**旧弹窗宿主进程仍跑旧代码**（它的 stdin 由 DSH Host 持有，通常不会退出）。要么重启 DSH，要么结束旧的 `powershell.exe ... popup.ps1` 子进程，下一条提醒会按新脚本重新拉起宿主。
 
 ## 6. 后续可做（未实现）
 

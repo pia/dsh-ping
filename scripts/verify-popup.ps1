@@ -33,7 +33,28 @@ public static class PingWin {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfo", SetLastError=true)] public static extern bool GetWorkArea(uint action, uint param, out RECT rect, uint winIni);
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfo", SetLastError=true)] public static extern bool SetWorkArea(uint action, uint param, ref RECT rect, uint winIni);
   public struct RECT { public int L, T, R, B; }
+  // Window rect in WPF device-independent units at the window's DPI, no
+  // matter which DPI awareness context the test thread happened to have
+  // (UI Automation calls can switch it mid-test on scaled displays).
+  public static RECT GetWindowRectDip(IntPtr h) {
+    IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
+    RECT r;
+    GetWindowRect(h, out r);
+    if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old);
+    uint dpi = GetDpiForWindow(h);
+    if (dpi == 0) dpi = 96;
+    double scale = dpi / 96.0;
+    r.L = (int)Math.Round(r.L / scale);
+    r.T = (int)Math.Round(r.T / scale);
+    r.R = (int)Math.Round(r.R / scale);
+    r.B = (int)Math.Round(r.B / scale);
+    return r;
+  }
   public static IntPtr Find(string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -50,9 +71,7 @@ public static class PingWin {
 function Get-Rect([string]$Title) {
   $h = [PingWin]::Find($Title)
   if ($h -eq [IntPtr]::Zero) { throw "window not found: $Title" }
-  $r = New-Object 'PingWin+RECT'
-  [void][PingWin]::GetWindowRect($h, [ref]$r)
-  return $r
+  return [PingWin]::GetWindowRectDip($h)
 }
 
 function Find-Button([string]$Title, [string]$ButtonName) {
@@ -115,6 +134,43 @@ try {
   if (($c1.B -gt $wa.Bottom + 2) -or ($c1.R -gt $wa.Right + 2)) { throw "stack is outside the bottom-right work area" }
   if ($a1.L -lt ($wa.Right - 600)) { throw "stack is not at the right edge: L=$($a1.L) workarea=$($wa.Right)" }
   'stack geometry: pass'
+
+  # Regression: a remote session can change the display/work area while the
+  # long-lived popup host keeps running. The stack must follow the new work
+  # area instead of staying at the coordinates cached at startup.
+  $origArea = New-Object 'PingWin+RECT'
+  if ([PingWin]::GetWorkArea(0x0030, 0, [ref]$origArea, 0)) {
+    $shrunk = New-Object 'PingWin+RECT'
+    $shrunk.L = $origArea.L
+    $shrunk.T = $origArea.T
+    $shrunk.R = $origArea.L + 1000
+    $shrunk.B = $origArea.T + 700
+    $shrunkApplied = $false
+    try {
+      $shrunkApplied = [PingWin]::SetWorkArea(0x002F, 0, [ref]$shrunk, 0)
+      if ($shrunkApplied) {
+        Start-Sleep -Milliseconds 900
+        $aS = Get-Rect $titles[0]; $cS = Get-Rect $titles[2]
+        "after work-area shrink: A.T=$($aS.T) C.T=$($cS.T) C.R=$($cS.R) C.B=$($cS.B) (new work area right=$($shrunk.R) bottom=$($shrunk.B))"
+        if ($cS.R -gt $shrunk.R + 2 -or $cS.B -gt $shrunk.B + 2) { throw 'toast stayed outside the shrunk work area' }
+        if ([Math]::Abs($cS.R - ($shrunk.R - 2)) -gt 3) { throw "toast is not anchored to the new right edge: R=$($cS.R)" }
+        if ([Math]::Abs($cS.B - ($shrunk.B - 2)) -gt 3) { throw "toast is not anchored to the new bottom edge: B=$($cS.B)" }
+        'follows work-area change: pass'
+      } else {
+        'follows work-area change: SKIPPED (SPI_SETWORKAREA unavailable)'
+      }
+    } finally {
+      if ($shrunkApplied) {
+        [void][PingWin]::SetWorkArea(0x002F, 0, [ref]$origArea, 0)
+        Start-Sleep -Milliseconds 900
+        $aR = Get-Rect $titles[0]; $cR = Get-Rect $titles[2]
+        "after work-area restore: A.T=$($aR.T) C.T=$($cR.T) C.R=$($cR.R) C.B=$($cR.B)"
+        if ([Math]::Abs($cR.R - ($origArea.R - 2)) -gt 3 -or [Math]::Abs($cR.B - ($origArea.B - 2)) -gt 3) { throw 'toast did not return to the restored work area' }
+      }
+    }
+  } else {
+    'follows work-area change: SKIPPED (SPI_GETWORKAREA unavailable)'
+  }
 
   # 查看 must sit to the left of 关闭.
   $viewRect = (Find-Button $titles[0] '查看').Current.BoundingRectangle

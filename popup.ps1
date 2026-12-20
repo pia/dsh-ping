@@ -27,6 +27,7 @@ Add-Type -ReferencedAssemblies 'System.dll', 'System.Core.dll' @"
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -51,16 +52,41 @@ public static class DshPingPipe {
         return Lines.TryDequeue(out line);
     }
 }
+
+public static class DshPingScreen {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SystemParametersInfo(uint action, uint param, out RECT rect, uint winIni);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
+
+    // Work area of the primary display in WPF device-independent units,
+    // read fresh on every call. Neither WPF's SystemParameters.WorkArea nor
+    // the old script-level copy can be cached here: this host is long-lived,
+    // and a remote session (virtual display) can change the resolution while
+    // the process keeps running. SystemParametersInfo returns physical pixels
+    // once WPF has made the process DPI-aware, so divide by the DPI scale.
+    public static double[] GetWorkArea() {
+        RECT rect;
+        if (!SystemParametersInfo(0x0030, 0, out rect, 0)) return null;
+        uint dpi = GetDpiForSystem();
+        double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        return new double[] { rect.Left / scale, rect.Top / scale, rect.Right / scale, rect.Bottom / scale };
+    }
+}
 "@
 
 $script:soundEnabled = $env:DSH_PING_SOUND -ne '0'
 $script:chimePath = $env:DSH_PING_CHIME
 
-$script:area = [System.Windows.SystemParameters]::WorkArea
 $script:width = 404
 $script:height = 170
 $script:step = 158          # vertical distance between stacked windows
-$script:left = $script:area.Right - $script:width - 2
+$script:area = $null
+$script:left = 0
 $script:windows = New-Object System.Collections.ArrayList   # index 0 = bottom-most (newest)
 $script:pipeClosed = $false
 $script:timer = $null
@@ -146,6 +172,21 @@ if ($script:soundEnabled) {
     }
 }
 
+# Re-read the current primary work area; returns $true when it changed.
+$script:UpdateArea = {
+    $bounds = [DshPingScreen]::GetWorkArea()
+    if ($null -eq $bounds) { return $false }
+    $newArea = [System.Windows.Rect]::new($bounds[0], $bounds[1], $bounds[2] - $bounds[0], $bounds[3] - $bounds[1])
+    if ($null -ne $script:area -and
+        $newArea.Left -eq $script:area.Left -and $newArea.Top -eq $script:area.Top -and
+        $newArea.Width -eq $script:area.Width -and $newArea.Height -eq $script:area.Height) {
+        return $false
+    }
+    $script:area = $newArea
+    $script:left = $script:area.Right - $script:width - 2
+    return $true
+}
+
 # Top position of a window at stack index N (0 = bottom-most).
 $script:TopFor = {
     param([int]$Index)
@@ -157,8 +198,10 @@ $script:TopFor = {
 
 # Move every window to its slot; windows that changed slot glide there.
 $script:Relayout = {
+    $left = [double]$script:left
     for ($i = 0; $i -lt $script:windows.Count; $i++) {
         $w = $script:windows[$i]
+        if ([Math]::Abs([double]$w.Left - $left) -ge 0.5) { $w.Left = $left }
         $target = [double](& $script:TopFor $i)
         $from = [double]$w.Top
         if ([Math]::Abs($from - $target) -lt 0.5) { continue }
@@ -227,6 +270,7 @@ $script:ShowToast = {
     $w.Title = $Title
     $w.FindName('TitleText').Text = $Title
     $w.Tag = @{ AllowClose = $false; SessionId = $SessionId }
+    [void](& $script:UpdateArea)
     $w.Left = $script:left
     $w.Top = [double](& $script:TopFor 0)
     $w.Opacity = 0
@@ -254,6 +298,7 @@ $script:ShowToast = {
 }
 
 $script:OnTick = {
+    if ($script:windows.Count -gt 0 -and (& $script:UpdateArea)) { & $script:Relayout }
     $line = $null
     while ([DshPingPipe]::TryNext([ref]$line)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
@@ -279,6 +324,9 @@ $script:OnTick = {
 
 $script:app = New-Object System.Windows.Application
 $script:app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
+# After the Application exists WPF has made the process DPI-aware, so the
+# work-area read below uses the same unit space as Window.Left / Window.Top.
+[void](& $script:UpdateArea)
 $script:timer = New-Object System.Windows.Threading.DispatcherTimer
 $script:timer.Interval = [TimeSpan]::FromMilliseconds(60)
 $script:timer.Add_Tick($script:OnTick)
