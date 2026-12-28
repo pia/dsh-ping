@@ -1,22 +1,33 @@
 ﻿# Verification for the dsh-ping popup host (Windows PowerShell 5.1).
-# Starts popup.ps1 muted, sends three reminders, checks the stack geometry,
-# proves WM_CLOSE is ignored, closes the middle toast through UI Automation
-# and checks that the toast above it slides down into the gap. Then clicks
-# 查看 on the top toast and checks that an open request arrives on stdout
-# (with 查看 left of 关闭) and that this toast closes itself while the bottom
-# one stays put. Finally closes the last toast and checks that the host exits
-# after stdin ends.
+# Starts popup.ps1 muted, sends three project reminders, checks the stack
+# geometry, proves WM_CLOSE is ignored, and checks that a duplicate project
+# while a toast is visible is suppressed. Closes the middle toast through UI
+# Automation and checks that the toast above it slides down into the gap.
+# Adds a fourth project: it must be queued (never a fourth visible toast);
+# duplicates for visible and queued projects must be dropped. A dismiss action
+# drops a queued toast before it is shown, and closing a visible toast promotes
+# the next queued one. Clicking 查看 emits an open request on stdout, closes
+# that toast and lets the remaining one reflow. After a project's toast is
+# dismissed, that project may notify again; a dismiss action then closes that
+# visible toast and reflows the rest. Finally closes everything and checks
+# that the host exits after stdin ends.
 $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path $PSScriptRoot -Parent
 $popupScript = Join-Path $rootDir 'popup.ps1'
 $chime = Join-Path $rootDir 'assets\chime.wav'
 # A is sent first -> ends on top
 $entries = @(
-  [ordered]@{ title = '验证弹窗 A'; id = 'session-A' },
-  [ordered]@{ title = '验证弹窗 B'; id = 'session-B' },
-  [ordered]@{ title = '验证弹窗 C'; id = 'session-C' }
+  [ordered]@{ title = '验证弹窗 A'; id = 'session-A'; project = 'proj-a' },
+  [ordered]@{ title = '验证弹窗 B'; id = 'session-B'; project = 'proj-b' },
+  [ordered]@{ title = '验证弹窗 C'; id = 'session-C'; project = 'proj-c' }
 )
 $titles = @($entries | ForEach-Object { $_.title })
+$duplicateA = [ordered]@{ title = '验证弹窗 A2'; id = 'session-A2'; project = 'proj-a' }
+$dEntry = [ordered]@{ title = '验证弹窗 D'; id = 'session-D'; project = 'proj-d' }
+$eEntry = [ordered]@{ title = '验证弹窗 E'; id = 'session-E'; project = 'proj-e' }
+$fEntry = [ordered]@{ title = '验证弹窗 F'; id = 'session-F'; project = 'proj-f' }
+$duplicateD = [ordered]@{ title = '验证弹窗 D2'; id = 'session-D2'; project = 'proj-d' }
+$duplicateE = [ordered]@{ title = '验证弹窗 E2'; id = 'session-E2'; project = 'proj-e' }
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -85,8 +96,16 @@ function Find-Button([string]$Title, [string]$ButtonName) {
 }
 
 function Invoke-Button([string]$Title, [string]$ButtonName) {
-  $btn = Find-Button $Title $ButtonName
-  $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $helper = Join-Path $PSScriptRoot 'invoke-toast-button.ps1'
+  $output = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helper -Title $Title -Button $ButtonName 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "invoke failed for [$Title] / [$ButtonName]: $output" }
+}
+
+function Send-Entry($Stream, $Entry) {
+  $line = (ConvertTo-Json -InputObject $Entry -Compress) + "`n"
+  $bytes = [Text.Encoding]::UTF8.GetBytes($line)
+  $Stream.Write($bytes, 0, $bytes.Length)
+  $Stream.Flush()
 }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -103,13 +122,21 @@ $psi.EnvironmentVariables['DSH_PING_SOUND'] = '0'
 $proc = [System.Diagnostics.Process]::Start($psi)
 try {
   $stdin = $proc.StandardInput.BaseStream
-  foreach ($entry in $entries) {
-    $line = (ConvertTo-Json -InputObject $entry -Compress) + "`n"
-    $bytes = [Text.Encoding]::UTF8.GetBytes($line)
-    $stdin.Write($bytes, 0, $bytes.Length)
-    $stdin.Flush()
-    Start-Sleep -Milliseconds 150
+  Send-Entry $stdin $entries[0]
+  Start-Sleep -Milliseconds 150
+  Send-Entry $stdin $entries[1]
+  Start-Sleep -Milliseconds 150
+
+  # A2 shares proj-a with the visible A. With only two windows visible a
+  # missing dedupe would show it immediately; it must be ignored instead.
+  Send-Entry $stdin $duplicateA
+  Start-Sleep -Milliseconds 500
+  if ([PingWin]::Find($duplicateA.title) -ne [IntPtr]::Zero) {
+    throw 'a duplicate project toast appeared while the first one was still visible'
   }
+  'same-project reminder while visible suppressed: pass'
+
+  Send-Entry $stdin $entries[2]
 
   # Wait for all three windows, then let slide/fade animations settle.
   $deadline = (Get-Date).AddSeconds(15)
@@ -197,24 +224,110 @@ try {
   if ([Math]::Abs($c2.T - $c1.T) -gt 2) { throw 'bottom toast moved unexpectedly' }
   'reflow after close: pass'
 
-  # 查看 must emit an open request on stdout and then close that toast.
-  Invoke-Button $titles[0] '查看'
+  # With two visible, a fourth project D takes the free bottom slot.
+  Send-Entry $stdin $dEntry
+  $deadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $deadline) {
+    if ($proc.HasExited) { throw "popup host exited early ($($proc.ExitCode)): $($proc.StandardError.ReadToEnd())" }
+    if ([PingWin]::Find($dEntry.title) -ne [IntPtr]::Zero) { break }
+    Start-Sleep -Milliseconds 150
+  }
+  if ([PingWin]::Find($dEntry.title) -eq [IntPtr]::Zero) { throw 'D did not take the free third slot' }
+  Start-Sleep -Milliseconds 800
+  $aD = Get-Rect $titles[0]; $cD = Get-Rect $titles[2]; $dD = Get-Rect $dEntry.title
+  "with D visible: A.T=$($aD.T) C.T=$($cD.T) D.T=$($dD.T)"
+  if ([Math]::Abs($aD.T - $a1.T) -gt 3 -or [Math]::Abs($cD.T - $b1.T) -gt 3 -or [Math]::Abs($dD.T - $c1.T) -gt 3) {
+    throw 'the three visible slots did not settle as A(top), C(middle), D(bottom)'
+  }
+  'replacement fills the stack cleanly: pass'
+
+  # E arrives when all three slots are full: it must wait off-screen.
+  Send-Entry $stdin $eEntry
+  Start-Sleep -Milliseconds 600
+  if ([PingWin]::Find($eEntry.title) -ne [IntPtr]::Zero) { throw 'a fourth toast was shown; visible limit is 3' }
+  'fourth reminder queued off-screen: pass'
+
+  # Duplicate while D is visible and duplicate while E is queued must both be ignored.
+  Send-Entry $stdin $duplicateD
+  Start-Sleep -Milliseconds 100
+  Send-Entry $stdin $duplicateE
+  Start-Sleep -Milliseconds 500
+  foreach ($ghost in @($duplicateD.title, $duplicateE.title)) {
+    if ([PingWin]::Find($ghost) -ne [IntPtr]::Zero) { throw "duplicate project toast shown: $ghost" }
+  }
+  'same-project reminders against visible and queued toast suppressed: pass'
+
+  # F joins the queue behind E. Entering E's conversation dismisses the queued
+  # E before it can ever appear; F stays queued.
+  Send-Entry $stdin $fEntry
+  Start-Sleep -Milliseconds 400
+  if ([PingWin]::Find($fEntry.title) -ne [IntPtr]::Zero) { throw 'F was shown while three toasts were already visible' }
+  Send-Entry $stdin ([ordered]@{ action = 'dismiss'; sessionId = $eEntry.id })
+  Start-Sleep -Milliseconds 500
+  if ([PingWin]::Find($eEntry.title) -ne [IntPtr]::Zero) { throw 'a queued toast appeared instead of being dismissed' }
+  'dismiss action removed a queued reminder: pass'
+
+  # Dismiss D (bottom): queued F is promoted into the bottom slot (E was
+  # dropped from the queue); the two existing toasts keep their slots.
+  Invoke-Button $dEntry.title '关闭'
+  $deadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $deadline -and [PingWin]::Find($fEntry.title) -eq [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 150
+  }
+  if ([PingWin]::Find($dEntry.title) -ne [IntPtr]::Zero) { throw 'D still open after clicking its close button' }
+  if ([PingWin]::Find($eEntry.title) -ne [IntPtr]::Zero) { throw 'auto-dismissed queued E appeared later' }
+  if ([PingWin]::Find($fEntry.title) -eq [IntPtr]::Zero) { throw 'queued F was not shown after D was dismissed' }
+  Start-Sleep -Milliseconds 900
+  $aF = Get-Rect $titles[0]; $cF = Get-Rect $titles[2]; $fF = Get-Rect $fEntry.title
+  "after D closed and F promoted: A.T=$($aF.T) C.T=$($cF.T) F.T=$($fF.T)"
+  if ([Math]::Abs($fF.T - $c1.T) -gt 3 -or [Math]::Abs($cF.T - $b1.T) -gt 3 -or [Math]::Abs($aF.T - $a1.T) -gt 3) {
+    throw 'queued F did not fill the bottom slot cleanly'
+  }
+  'queued reminder promoted when a slot frees: pass'
+
+  # 查看 must emit an open request on stdout, close this toast, and bring DSH forward.
+  Invoke-Button $titles[2] '查看'
   $openLine = $proc.StandardOutput.ReadLine()
   if ([string]::IsNullOrWhiteSpace($openLine)) { throw '查看 did not write an open request to stdout' }
   $open = $openLine | ConvertFrom-Json
-  if ($open.action -ne 'open' -or $open.sessionId -ne 'session-A') { throw "unexpected open request: $openLine" }
+  if ($open.action -ne 'open' -or $open.sessionId -ne 'session-C') { throw "unexpected open request: $openLine" }
   "view click emitted: $openLine"
   Start-Sleep -Milliseconds 600
-  if ([PingWin]::Find($titles[0]) -ne [IntPtr]::Zero) { throw '查看 did not close the toast' }
-  if ([PingWin]::Find($titles[2]) -eq [IntPtr]::Zero) { throw '查看 closed an unrelated toast' }
-  $c3 = Get-Rect $titles[2]
-  if ([Math]::Abs($c3.T - $c1.T) -gt 2) { throw 'the remaining toast moved unexpectedly after 查看' }
-  'view button emits open request and closes its toast: pass'
+  if ([PingWin]::Find($titles[2]) -ne [IntPtr]::Zero) { throw '查看 did not close the toast' }
+  if ([PingWin]::Find($titles[0]) -eq [IntPtr]::Zero -or [PingWin]::Find($fEntry.title) -eq [IntPtr]::Zero) { throw '查看 closed an unrelated toast' }
+  $aV = Get-Rect $titles[0]; $fV = Get-Rect $fEntry.title
+  "after 查看 closed C: A.T=$($aV.T) (was $($a1.T)) F.T=$($fV.T)"
+  if ([Math]::Abs($aV.T - $b1.T) -gt 3) { throw 'toast above the viewed one did not slide down into the gap' }
+  if ([Math]::Abs($fV.T - $c1.T) -gt 3) { throw 'bottom toast moved unexpectedly after 查看' }
+  foreach ($ghost in @($duplicateD.title, $duplicateE.title)) {
+    if ([PingWin]::Find($ghost) -ne [IntPtr]::Zero) { throw "duplicate queued reminder appeared after promotion: $ghost" }
+  }
+  'view button emits open request, closes its toast, and reflows the rest: pass'
+
+  # Close A; its project is free again, so a fresh A3 reminder must appear.
+  Invoke-Button $titles[0] '关闭'
+  Start-Sleep -Milliseconds 700
+  if ([PingWin]::Find($titles[0]) -ne [IntPtr]::Zero) { throw 'A did not close' }
+  $a3 = [ordered]@{ title = '验证弹窗 A3'; id = 'session-A3'; project = 'proj-a' }
+  Send-Entry $stdin $a3
+  Start-Sleep -Milliseconds 800
+  if ([PingWin]::Find($a3.title) -eq [IntPtr]::Zero) { throw 'dismissed project stayed suppressed after a new completion' }
+  'same-project dedupe releases after its toast is dismissed: pass'
+
+  # Entering A3's conversation dismisses its visible toast without clicking
+  # 关闭; the remaining F slides down into the only slot.
+  Send-Entry $stdin ([ordered]@{ action = 'dismiss'; sessionId = $a3.id })
+  Start-Sleep -Milliseconds 900
+  if ([PingWin]::Find($a3.title) -ne [IntPtr]::Zero) { throw 'visible toast was not auto-dismissed' }
+  if ([PingWin]::Find($fEntry.title) -eq [IntPtr]::Zero) { throw 'auto-dismiss closed an unrelated toast' }
+  $fAfter = Get-Rect $fEntry.title
+  if ([Math]::Abs($fAfter.T - $c1.T) -gt 3) { throw 'remaining toast did not slide down after auto-dismiss' }
+  'dismiss action closed the visible reminder and reflowed the rest: pass'
 
   # Close the last remaining toast through its Close button.
-  Invoke-Button $titles[2] '关闭'
+  Invoke-Button $fEntry.title '关闭'
   Start-Sleep -Milliseconds 900
-  if ([PingWin]::Find($titles[2]) -ne [IntPtr]::Zero) { throw 'remaining toast did not close' }
+  if ([PingWin]::Find($fEntry.title) -ne [IntPtr]::Zero) { throw 'remaining toast did not close' }
   'remaining toast closed: pass'
 
   # Closing stdin with no windows left must end the host process.

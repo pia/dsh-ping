@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
   factory() {
     const EVENTS_PATH = '/__dsh-ping/events';
     const RAISE_PATH = '/__dsh-ping/raise';
+    const VIEWING_PATH = '/__dsh-ping/viewing';
     const RAISE_METHODS = ['raise', 'restore', 'show', 'focus'];
 
     async function raiseWindow() {
@@ -30,6 +31,17 @@ window.__ModuleLoader__.load({
       try {
         await fetch(RAISE_PATH, { method: 'POST', keepalive: true });
       } catch { /* navigation below does not depend on the raise */ }
+    }
+
+    async function reportViewing(sessionId) {
+      try {
+        await fetch(VIEWING_PATH, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: sessionId || '' }),
+          keepalive: true,
+        });
+      } catch { /* the reminder popup is best-effort */ }
     }
 
     return {
@@ -54,8 +66,73 @@ window.__ModuleLoader__.load({
           void raiseWindow();
         });
 
+        // The workspace service keeps the selected conversation in its
+        // persisted selection store. Read it at runtime because the public
+        // UiWorkspace interface only exposes navigation actions.
+        const selection = ctx.uiWorkspace?.selection;
+        const doc = globalThis.document;
+        const win = globalThis.window;
+        let focused = doc?.visibilityState !== 'hidden'
+          && (typeof doc?.hasFocus !== 'function' || doc.hasFocus());
+        let lastReported = undefined;
+
+        const readSelected = () => {
+          try {
+            const snapshot = selection?.getSnapshot?.();
+            return typeof snapshot === 'string'
+              ? snapshot
+              : String(snapshot?.sessionId ?? '');
+          } catch {
+            return '';
+          }
+        };
+
+        const report = () => {
+          const sessionId = focused ? readSelected() : '';
+          if (sessionId === lastReported) return;
+          lastReported = sessionId;
+          void reportViewing(sessionId);
+        };
+
+        let stopSelection = null;
+        if (selection && typeof selection.getSnapshot === 'function' && typeof selection.subscribe === 'function') {
+          try {
+            const stop = selection.subscribe(report);
+            if (typeof stop === 'function') stopSelection = stop;
+          } catch { /* fall back to focus/visibility updates only */ }
+        }
+
+        const onFocus = () => {
+          focused = doc?.visibilityState !== 'hidden'
+            && (typeof doc?.hasFocus !== 'function' || doc.hasFocus());
+          report();
+        };
+        const onBlur = () => { focused = false; report(); };
+        const onVisibility = () => {
+          focused = doc?.visibilityState !== 'hidden'
+            && (typeof doc?.hasFocus !== 'function' || doc.hasFocus());
+          report();
+        };
+
+        if (win && typeof win.addEventListener === 'function') {
+          win.addEventListener('focus', onFocus);
+          win.addEventListener('blur', onBlur);
+        }
+        if (doc && typeof doc.addEventListener === 'function') {
+          doc.addEventListener('visibilitychange', onVisibility);
+        }
+        report();
+
         ctx.effect(() => () => {
           try { source.close(); } catch { /* already closed */ }
+          try { stopSelection?.(); } catch { /* already gone */ }
+          if (win && typeof win.removeEventListener === 'function') {
+            win.removeEventListener('focus', onFocus);
+            win.removeEventListener('blur', onBlur);
+          }
+          if (doc && typeof doc.removeEventListener === 'function') {
+            doc.removeEventListener('visibilitychange', onVisibility);
+          }
         });
       },
     };

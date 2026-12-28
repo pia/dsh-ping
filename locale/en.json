@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Completion ping (dsh-ping)",
-    "description": "When a main conversation turn completes, shows a topmost toast at the bottom-right of the screen and plays a soft four-note ascending chime. The toast title is the conversation title. Toasts stack upward from the corner; closing one slides the toasts above it down to fill the gap. Click View to jump to that conversation and dismiss that toast. Windows only; set sound: false in the plugin config to mute."
+    "description": "When a main conversation turn completes, shows a topmost toast at the bottom-right of the screen and plays a soft four-note ascending chime. The toast title is the conversation title. Only one reminder is kept per project, and at most three toasts are visible; extras wait in a FIFO queue and appear as you dismiss the current ones. Entering a conversation automatically dismisses its visible reminder and removes any queued copy. Click View to bring DeepSeek Harness to the front, jump to that conversation, and dismiss that toast. Windows only; set sound: false in the plugin config to mute."
   }
 }

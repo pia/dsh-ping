@@ -1,10 +1,19 @@
 import { spawn } from 'node:child_process';
-import { isCompletionEvent, PopupNotifier, resolveTitle } from './notify.js';
+import {
+  isCompletionEvent,
+  isSessionBeingViewed,
+  parseViewingRequest,
+  PopupNotifier,
+  projectKey,
+  resolveTitle,
+} from './notify.js';
 
 /** SSE endpoint the client half subscribes to. */
 export const PING_EVENTS_PATH = '/__dsh-ping/events';
 /** POST endpoint that asks the host to restore/show/focus the desktop window. */
 export const PING_RAISE_PATH = '/__dsh-ping/raise';
+/** POST endpoint the page uses to report the session the user is viewing. */
+export const PING_VIEWING_PATH = '/__dsh-ping/viewing';
 
 /**
  * Raise the desktop window by re-launching the application binary. The desktop
@@ -32,6 +41,8 @@ function raiseDesktopWindow() {
 export function apply(ctx, config = {}) {
   /** Open SSE responses of connected DSH pages. */
   const subscribers = new Set();
+  /** Session currently visible and focused in the DSH window, if any. */
+  let viewingSessionId = '';
 
   const openSession = (sessionId) => {
     const frame = `event: session\ndata: ${JSON.stringify({ sessionId })}\n\n`;
@@ -91,9 +102,46 @@ export function apply(ctx, config = {}) {
       },
     });
 
+    const disposeViewing = webServer.register({
+      kind: 'exact',
+      path: PING_VIEWING_PATH,
+      handler: (req, res) => {
+        if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+        let body = '';
+        let done = false;
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (done) return;
+          body += chunk;
+          if (body.length > 4096) {
+            done = true;
+            try { res.writeHead(413, { 'content-type': 'application/json' }).end('{"ok":false}'); } catch { /* gone */ }
+          }
+        });
+        req.on('end', () => {
+          if (done) return;
+          done = true;
+          const parsed = parseViewingRequest(body);
+          if (!parsed) {
+            res.writeHead(400, { 'content-type': 'application/json' }).end('{"ok":false}');
+            return;
+          }
+          viewingSessionId = parsed.sessionId;
+          if (viewingSessionId) notifier.dismiss(viewingSessionId);
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+        });
+        req.on('error', () => {
+          if (done) return;
+          done = true;
+          try { res.writeHead(400).end(); } catch { /* gone */ }
+        });
+      },
+    });
+
     webCtx.effect(() => () => {
       try { disposeEvents?.(); } catch { /* already gone */ }
       try { disposeRaise?.(); } catch { /* already gone */ }
+      try { disposeViewing?.(); } catch { /* already gone */ }
       for (const res of subscribers) {
         try { res.end(); } catch { /* already gone */ }
       }
@@ -103,9 +151,11 @@ export function apply(ctx, config = {}) {
 
   ctx.on('session/event', (session, event) => {
     if (!isCompletionEvent(session, event)) return;
+    if (isSessionBeingViewed(viewingSessionId, session)) return;
     notifier.notify({
       id: String(session.id ?? ''),
       title: resolveTitle(ctx, session),
+      project: projectKey(session),
     });
   });
 }

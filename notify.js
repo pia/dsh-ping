@@ -28,9 +28,54 @@ export function resolveTitle(ctx, session) {
   return title || '对话已完成';
 }
 
+/** Normalize a project directory for case-insensitive Windows path comparison. */
+export function normalizeProjectPath(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+/**
+ * Identity of the project that owns a session. A session can run many turns,
+ * and one project can have several conversations; both share the same cwd.
+ * Sessions without a working directory fall back to their conversation id.
+ */
+export function projectKey(session) {
+  const cwd = normalizeProjectPath(session?.header?.cwd);
+  if (cwd) return cwd;
+  const id = String(session?.id ?? '').trim();
+  return id ? `session:${id}` : '';
+}
+
+/** Whether a completed session is the one currently on screen and focused. */
+export function isSessionBeingViewed(viewingSessionId, session) {
+  const viewing = String(viewingSessionId ?? '').trim();
+  return viewing !== '' && viewing === String(session?.id ?? '').trim();
+}
+
+/**
+ * Parse the client's viewing update. Returns null for malformed input; an
+ * empty sessionId is valid and means the renderer no longer shows a session.
+ */
+export function parseViewingRequest(body) {
+  try {
+    const payload = JSON.parse(String(body ?? ''));
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    if (typeof payload.sessionId !== 'string') return null;
+    const sessionId = payload.sessionId.trim();
+    if (sessionId.length > 512) return null;
+    return { sessionId };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One line of the popup host's stdin protocol.
- * Accepts a bare title or an object `{ title, id }` where `id` is the session id.
+ * Accepts a bare title or an object `{ title, id, project }` where `id` is the
+ * session id and `project` is the dedupe key for the owning project.
  */
 export function encodePopupLine(input) {
   const payload = typeof input === 'string'
@@ -38,8 +83,15 @@ export function encodePopupLine(input) {
     : {
         title: String(input?.title ?? ''),
         ...(input?.id ? { id: String(input.id) } : {}),
+        ...(input?.project ? { project: String(input.project) } : {}),
       };
   return JSON.stringify(payload) + '\n';
+}
+
+/** One line telling the popup host to dismiss reminders for a viewed session. */
+export function encodeDismissLine(sessionId) {
+  const id = String(sessionId ?? '').trim();
+  return id ? JSON.stringify({ action: 'dismiss', sessionId: id }) + '\n' : '';
 }
 
 /**
@@ -72,6 +124,7 @@ export class PopupNotifier {
         ...process.env,
         DSH_PING_CHIME: CHIME_FILE,
         DSH_PING_SOUND: this.sound ? '1' : '0',
+        DSH_PING_APP_PATH: process.execPath,
       },
       // Observed on Windows: with detached: true the PowerShell/WPF child
       // exits in ~150 ms without showing its window. A normal child stays
@@ -135,6 +188,17 @@ export class PopupNotifier {
     } catch (error) {
       console.warn('[dsh-ping] 无法发送提醒：', error);
     }
+  }
+
+  /** Dismiss visible or queued reminders for a session the user entered. */
+  dismiss(sessionId) {
+    if (this.disposed) return;
+    const line = encodeDismissLine(sessionId);
+    const child = this.child;
+    if (!line || !child || child.exitCode !== null || child.killed) return;
+    try {
+      child.stdin.write(line, 'utf8');
+    } catch { /* popup host already gone */ }
   }
 
   /** Stop accepting reminders; windows already on screen stay until closed. */
